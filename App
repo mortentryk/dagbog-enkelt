@@ -1,0 +1,440 @@
+import React, { useEffect, useMemo, useState } from "react";
+
+// --- Typer
+interface Entry {
+  id: string;
+  date: string; // ISO YYYY-MM-DD
+  mad?: string;
+  motion?: string;
+  sjov?: string;
+  beskrivelse?: string;
+  triggertanker?: string;
+  glaede?: string;
+  overskud?: number | null;
+  humor?: number | null;
+  soevn?: number | null;
+}
+
+// --- Utils
+const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+const formatDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("da-DK", { day: "2-digit", month: "2-digit", year: "numeric" });
+
+function average(nums: (number | null | undefined)[]) {
+  const filtered = nums.filter((n): n is number => typeof n === "number" && !Number.isNaN(n));
+  if (!filtered.length) return null;
+  return Number((filtered.reduce((a, b) => a + b, 0) / filtered.length).toFixed(2));
+}
+
+function pearson(x: number[], y: number[]) {
+  const n = Math.min(x.length, y.length);
+  if (n < 3) return null;
+  const xs = x.slice(0, n);
+  const ys = y.slice(0, n);
+  const mx = average(xs) ?? 0;
+  const my = average(ys) ?? 0;
+  let num = 0, dx = 0, dy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = xs[i] - mx;
+    const b = ys[i] - my;
+    num += a * b;
+    dx += a * a;
+    dy += b * b;
+  }
+  const den = Math.sqrt(dx * dy);
+  if (den === 0) return null;
+  return Number((num / den).toFixed(2));
+}
+
+const DA_STOPWORDS = new Set([
+  "og","i","på","at","det","der","en","et","til","for","med","som","er","af","fra","min","mit","mine","din","dine","de","vi","jeg","du","han","hun","man","sig","ikke","så","men","om","også","har","havde","var","bliver","bare","lidt","meget","mere","nok","jo","nej","ja","uden","når","hvis","fordi","eller","alle","alt","noget","nogen","den","det","dette","disse","kan","skal","må","vil","bliver","blev","gør","gjorde","får","fik","have","over","under","ud","ind","op","ned","igen","også","evt","fx","f.eks"
+]);
+
+function topKeywords(texts: (string | undefined)[], limit = 7) {
+  const counts = new Map<string, number>();
+  for (const t of texts) {
+    if (!t) continue;
+    const tokens = t
+      .toLowerCase()
+      .replace(/[\n\r]/g, " ")
+      .replace(/[^a-zæøå0-9\s-]/gi, " ")
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w && w.length >= 3 && !DA_STOPWORDS.has(w));
+    for (const w of tokens) counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([w, c]) => ({ word: w, count: c }));
+}
+
+function monthKey(dateISO: string) {
+  const d = new Date(dateISO);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function parseMonthValue(value: string) {
+  // value like "2023-11"
+  const [y, m] = value.split("-").map(Number);
+  const monthStart = new Date(Date.UTC(y, (m ?? 1) - 1, 1));
+  const tz = new Date().getTimezoneOffset();
+  // Adjust to local midnight for stable toISOString substring
+  const local = new Date(monthStart.getTime() - tz * 60000);
+  return {
+    year: y,
+    month: m,
+    startISO: local.toISOString().slice(0, 10),
+  };
+}
+
+// --- Hovedkomponent
+export default function JournalTherapyApp() {
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const emptyForm: Entry = {
+    id: "",
+    date: new Date().toISOString().slice(0, 10),
+    mad: "",
+    motion: "",
+    sjov: "",
+    beskrivelse: "",
+    triggertanker: "",
+    glaede: "",
+    overskud: null,
+    humor: null,
+    soevn: null,
+  };
+  const [form, setForm] = useState<Entry>(emptyForm);
+  const [report, setReport] = useState<string>("");
+
+  // Load/save localStorage
+  useEffect(() => {
+    const raw = localStorage.getItem("journalEntriesV1");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Entry[];
+        setEntries(parsed);
+      } catch {}
+    }
+  }, []);
+  useEffect(() => {
+    localStorage.setItem("journalEntriesV1", JSON.stringify(entries));
+  }, [entries]);
+
+  // Filter entries by month
+  const monthEntries = useMemo(() => entries.filter(e => monthKey(e.date) === selectedMonth), [entries, selectedMonth]);
+
+  // Stats
+  const stats = useMemo(() => {
+    const overskud = average(monthEntries.map(e => e.overskud ?? null));
+    const humor = average(monthEntries.map(e => e.humor ?? null));
+    const soevn = average(monthEntries.map(e => e.soevn ?? null));
+
+    const covPairs1 = monthEntries
+      .filter(e => typeof e.soevn === "number" && typeof e.overskud === "number")
+      .map(e => ({ x: e.soevn as number, y: e.overskud as number }));
+    const corrSleepOverskud = covPairs1.length >= 3 ? pearson(covPairs1.map(p => p.x), covPairs1.map(p => p.y)) : null;
+
+    const covPairs2 = monthEntries
+      .filter(e => typeof e.soevn === "number" && typeof e.humor === "number")
+      .map(e => ({ x: e.soevn as number, y: e.humor as number }));
+    const corrSleepHumor = covPairs2.length >= 3 ? pearson(covPairs2.map(p => p.x), covPairs2.map(p => p.y)) : null;
+
+    const lowDays = monthEntries.filter(e => (e.overskud ?? 11) <= 4 || (e.humor ?? 11) <= 4);
+    const highDays = monthEntries.filter(e => (e.overskud ?? 0) >= 7 || (e.humor ?? 0) >= 7);
+
+    const topTriggers = topKeywords(monthEntries.map(e => e.triggertanker));
+    const topJoy = topKeywords(monthEntries.map(e => e.glaede));
+
+    return { overskud, humor, soevn, corrSleepOverskud, corrSleepHumor, lowDays, highDays, topTriggers, topJoy };
+  }, [monthEntries]);
+
+  // Narrative report
+  function generateReport() {
+    const { overskud, humor, soevn, corrSleepOverskud, corrSleepHumor, lowDays, highDays, topTriggers, topJoy } = stats;
+
+    const parts: string[] = [];
+    parts.push(`Psykologisk analyse – ${selectedMonth}`);
+    parts.push("");
+    parts.push("Generelt billede");
+    parts.push(
+      `• Gennemsnit – Overskud: ${overskud ?? "–"}, Humør: ${humor ?? "–"}, Søvn: ${soevn ?? "–"} timer.`
+    );
+
+    // correlations text
+    const corrText = (c: number | null, label: string) => {
+      if (c === null) return `• Sammenhæng mellem ${label}: Ikke nok data eller svag.`;
+      const strength = Math.abs(c);
+      const dir = c > 0 ? "positiv" : "negativ";
+      let qual = "svag";
+      if (strength >= 0.7) qual = "stærk";
+      else if (strength >= 0.4) qual = "moderat";
+      else if (strength >= 0.25) qual = "tendens";
+      return `• Sammenhæng mellem ${label}: ${qual} ${dir} (r=${c}).`;
+    };
+
+    parts.push(corrText(stats.corrSleepOverskud, "søvn og overskud"));
+    parts.push(corrText(stats.corrSleepHumor, "søvn og humør"));
+
+    // Triggers & glæde
+    const trigLine = stats.topTriggers.length
+      ? `• Hyppige triggertemaer: ${stats.topTriggers.map(t => `${t.word} (${t.count})`).join(", ")}.`
+      : "• Hyppige triggertemaer: –";
+    const joyLine = stats.topJoy.length
+      ? `• Kilder til glæde: ${stats.topJoy.map(t => `${t.word} (${t.count})`).join(", ")}.`
+      : "• Kilder til glæde: –";
+
+    parts.push(trigLine);
+    parts.push(joyLine);
+
+    // Dynamic interpretation
+    parts.push("");
+    parts.push("Mønstre og dynamik");
+
+    const hyp: string[] = [];
+    if (soevn !== null && soevn < 7) hyp.push("Søvnen ligger i den lave ende – kan bidrage til lavere overskud/humør.");
+    if ((corrSleepOverskud ?? 0) >= 0.25) hyp.push("Når søvnen er bedre, ses tendens til højere overskud.");
+    if ((corrSleepHumor ?? 0) >= 0.25) hyp.push("Bedre søvn hænger sammen med bedre humør.");
+    if (stats.topTriggers.length) hyp.push("Bestemte triggertemaer går igen og bør adresseres målrettet i samtale.");
+    if (stats.topJoy.length) hyp.push("Aktiviteter/personer der giver glæde kan bruges strategisk som modvægt til triggers.");
+    if (!hyp.length) hyp.push("Data peger ikke på klare mønstre endnu – indsamling over længere tid anbefales.");
+
+    for (const h of hyp) parts.push(`• ${h}`);
+
+    // Actionable plan
+    parts.push("");
+    parts.push("Fokuspunkter til næste periode");
+    const plan: string[] = [];
+    plan.push("1) Registrér triggertanker kort: Hvad frygter jeg? Hvad ved jeg med sikkerhed?");
+    plan.push("2) Planlæg 2–3 glædesaktiviteter i kalenderen (relationer, leg/sport, kreativt arbejde).");
+    plan.push("3) Beskyt søvnrutine: fast sengetid, skærm-pause før sengetid, 1–2 mikro-pauser i dagen.");
+    plan.push("4) Selvmedfølelse ved lavt overskud: tal til dig selv som til en god ven.");
+    if (lowDays.length) plan.push(`5) Særlige risikodage: ${lowDays.length} dag(e) med lavt overskud/humør – forbered små pauser/enkle opgaver.`);
+    if (highDays.length) plan.push(`6) Ressourcedage: ${highDays.length} dag(e) – noter hvad der virkede og gentag.`);
+    for (const p of plan) parts.push(`• ${p}`);
+
+    setReport(parts.join("\n"));
+  }
+
+  function addEntry(e: React.FormEvent) {
+    e.preventDefault();
+    const newEntry: Entry = {
+      ...form,
+      id: uid(),
+      overskud: form.overskud === null || form.overskud === undefined ? null : Number(form.overskud),
+      humor: form.humor === null || form.humor === undefined ? null : Number(form.humor),
+      soevn: form.soevn === null || form.soevn === undefined ? null : Number(form.soevn),
+    };
+    setEntries((prev) => [...prev, newEntry].sort((a, b) => a.date.localeCompare(b.date)));
+    setForm({ ...emptyForm, date: form.date });
+  }
+
+  function removeEntry(id: string) {
+    if (!confirm("Slet denne dag?")) return;
+    setEntries((prev) => prev.filter((e) => e.id !== id));
+  }
+
+  function clearAll() {
+    if (!confirm("Slette alle data? Dette kan ikke fortrydes.")) return;
+    setEntries([]);
+    setReport("");
+  }
+
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify(entries, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "dagbog-data.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function importJSON(file: File) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        if (Array.isArray(data)) {
+          const mapped = data
+            .map((d) => ({
+              id: d.id ?? uid(),
+              date: d.date ?? new Date().toISOString().slice(0, 10),
+              mad: d.mad ?? "",
+              motion: d.motion ?? "",
+              sjov: d.sjov ?? "",
+              beskrivelse: d.beskrivelse ?? "",
+              triggertanker: d.triggertanker ?? "",
+              glaede: d.glaede ?? "",
+              overskud: typeof d.overskud === "number" ? d.overskud : null,
+              humor: typeof d.humor === "number" ? d.humor : null,
+              soevn: typeof d.soevn === "number" ? d.soevn : null,
+            })) as Entry[];
+          setEntries(mapped);
+          alert("Data importeret.");
+        } else {
+          alert("Ugyldigt JSON-format.");
+        }
+      } catch (err) {
+        alert("Kunne ikke læse JSON.");
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <div className="max-w-6xl mx-auto p-6 space-y-8">
+        <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold">Dagbog & Terapi-analyse</h1>
+            <p className="text-sm text-slate-600">Skriv daglige noter og få en psykologisk opsummering for en valgt måned.</p>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={exportJSON} className="px-3 py-2 rounded-2xl bg-white shadow hover:shadow-md">Eksporter</button>
+            <label className="px-3 py-2 rounded-2xl bg-white shadow hover:shadow-md cursor-pointer">
+              Importer JSON
+              <input type="file" accept="application/json" className="hidden" onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) importJSON(f);
+              }} />
+            </label>
+            <button onClick={clearAll} className="px-3 py-2 rounded-2xl bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100">Ryd alt</button>
+          </div>
+        </header>
+
+        {/* Add Entry */}
+        <section className="bg-white rounded-2xl shadow p-4">
+          <h2 className="text-lg font-semibold mb-3">Tilføj dag</h2>
+          <form onSubmit={addEntry} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="flex flex-col">
+              <label className="text-sm">Dato</label>
+              <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="rounded-xl border p-2" required />
+            </div>
+            <div className="flex flex-col">
+              <label className="text-sm">Overskud (0–10)</label>
+              <input type="number" min={0} max={10} step={1} value={form.overskud ?? ""} onChange={(e) => setForm({ ...form, overskud: e.target.value === "" ? null : Number(e.target.value) })} className="rounded-xl border p-2" />
+            </div>
+            <div className="flex flex-col">
+              <label className="text-sm">Humør (0–10)</label>
+              <input type="number" min={0} max={10} step={1} value={form.humor ?? ""} onChange={(e) => setForm({ ...form, humor: e.target.value === "" ? null : Number(e.target.value) })} className="rounded-xl border p-2" />
+            </div>
+            <div className="flex flex-col">
+              <label className="text-sm">Søvn (timer)</label>
+              <input type="number" min={0} max={24} step={0.5} value={form.soevn ?? ""} onChange={(e) => setForm({ ...form, soevn: e.target.value === "" ? null : Number(e.target.value) })} className="rounded-xl border p-2" />
+            </div>
+            <div className="flex flex-col md:col-span-2">
+              <label className="text-sm">Mad</label>
+              <input value={form.mad ?? ""} onChange={(e) => setForm({ ...form, mad: e.target.value })} className="rounded-xl border p-2" placeholder="Havre, rugbrød, pasta..." />
+            </div>
+            <div className="flex flex-col md:col-span-1">
+              <label className="text-sm">Motion</label>
+              <input value={form.motion ?? ""} onChange={(e) => setForm({ ...form, motion: e.target.value })} className="rounded-xl border p-2" placeholder="Tennis, løb, gåtur..." />
+            </div>
+            <div className="flex flex-col md:col-span-1">
+              <label className="text-sm">Sjov</label>
+              <input value={form.sjov ?? ""} onChange={(e) => setForm({ ...form, sjov: e.target.value })} className="rounded-xl border p-2" placeholder="Spil, dart, film..." />
+            </div>
+            <div className="flex flex-col md:col-span-3">
+              <label className="text-sm">Beskrivelse af dagen</label>
+              <textarea value={form.beskrivelse ?? ""} onChange={(e) => setForm({ ...form, beskrivelse: e.target.value })} className="rounded-xl border p-2 min-h-[70px]" placeholder="Kort note om dagen" />
+            </div>
+            <div className="flex flex-col md:col-span-3">
+              <label className="text-sm">Triggertanker</label>
+              <textarea value={form.triggertanker ?? ""} onChange={(e) => setForm({ ...form, triggertanker: e.target.value })} className="rounded-xl border p-2 min-h-[70px]" placeholder="Tanker der fyldte / bekymringer" />
+            </div>
+            <div className="flex flex-col md:col-span-3">
+              <label className="text-sm">Hvad gav glæde?</label>
+              <textarea value={form.glaede ?? ""} onChange={(e) => setForm({ ...form, glaede: e.target.value })} className="rounded-xl border p-2 min-h-[70px]" placeholder="Aktiviteter/personer der gav energi" />
+            </div>
+            <div className="md:col-span-3 flex gap-2 justify-end">
+              <button type="submit" className="px-4 py-2 rounded-2xl bg-slate-900 text-white hover:opacity-90">Gem dag</button>
+              <button type="button" className="px-4 py-2 rounded-2xl bg-white border hover:bg-slate-50" onClick={() => setForm({ ...emptyForm, date: form.date })}>Nulstil</button>
+            </div>
+          </form>
+        </section>
+
+        {/* Filter + list */}
+        <section className="bg-white rounded-2xl shadow p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <h2 className="text-lg font-semibold">Dine dage</h2>
+            <div className="flex items-center gap-3">
+              <label className="text-sm">Vælg måned</label>
+              <input type="month" value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className="rounded-xl border p-2" />
+              <button className="px-3 py-2 rounded-2xl bg-slate-900 text-white" onClick={generateReport}>Lav analyse</button>
+            </div>
+          </div>
+
+          <div className="overflow-auto rounded-xl border">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50">
+                <tr>
+                  <th className="text-left p-2">Dato</th>
+                  <th className="text-left p-2">Overskud</th>
+                  <th className="text-left p-2">Humør</th>
+                  <th className="text-left p-2">Søvn</th>
+                  <th className="text-left p-2">Motion</th>
+                  <th className="text-left p-2">Glæde</th>
+                  <th className="text-left p-2">Triggere</th>
+                  <th className="text-left p-2">Handling</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthEntries.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="p-4 text-slate-500">Ingen registreringer i denne måned endnu.</td>
+                  </tr>
+                )}
+                {monthEntries.map((e) => (
+                  <tr key={e.id} className="border-t">
+                    <td className="p-2 whitespace-nowrap">{formatDate(e.date)}</td>
+                    <td className="p-2">{e.overskud ?? "–"}</td>
+                    <td className="p-2">{e.humor ?? "–"}</td>
+                    <td className="p-2">{e.soevn ?? "–"}</td>
+                    <td className="p-2">{e.motion || ""}</td>
+                    <td className="p-2 max-w-[280px] truncate" title={e.glaede || undefined}>{e.glaede || ""}</td>
+                    <td className="p-2 max-w-[280px] truncate" title={e.triggertanker || undefined}>{e.triggertanker || ""}</td>
+                    <td className="p-2">
+                      <button className="text-rose-700 hover:underline" onClick={() => removeEntry(e.id)}>Slet</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Report */}
+        <section className="bg-white rounded-2xl shadow p-4">
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="text-lg font-semibold">Psykologisk opsummering</h2>
+            <div className="flex gap-2">
+              <button className="px-3 py-2 rounded-2xl bg-slate-900 text-white" onClick={() => {
+                navigator.clipboard.writeText(report || "");
+                alert("Tekst kopieret.");
+              }}>Kopiér tekst</button>
+              <button className="px-3 py-2 rounded-2xl bg-white border" onClick={() => setReport("")}>Ryd</button>
+            </div>
+          </div>
+          <pre className="whitespace-pre-wrap text-sm leading-6 text-slate-800">{report || "Klik ‘Lav analyse’ for at generere din tekstbaserede rapport for den valgte måned."}</pre>
+        </section>
+
+        {/* Help */}
+        <section className="text-sm text-slate-600">
+          <p className="mb-1 font-medium">Tips</p>
+          <ul className="list-disc pl-5 space-y-1">
+            <li>Hold skalaer enkle: Overskud/Humør 0–10, Søvn i timer.</li>
+            <li>Notér triggertanker kort (f.eks. "bekymring for helbred"). Det gør nøgleord-analysen bedre.</li>
+            <li>Brug glæde-feltet bevidst til at fange aktiviteter/personer der virker – det bliver foreslået i planen.</li>
+            <li>Eksporter/Importer JSON for backup eller deling.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+}
